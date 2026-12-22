@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "SafeNest",
+    "slug": "safenest",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.safenest.studentapp"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#153F3C",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.safenest.studentapp"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow SafeNest to capture your current location for alerts and map previews you request."
+        }
+      ],
+      "expo-font",
+      "expo-secure-store"
+    ],
+    "scheme": "safenest"
+  }
+}
