@@ -5,6 +5,8 @@ export type Preferences = {
   activity: Activity[]; message: string; onboarded: boolean;
 };
 export type Snapshot = { latitude: number; longitude: number; accuracy: number | null; timestamp: number };
+export type LocationSource = 'fresh' | 'recent' | 'unavailable';
+export const MAX_LANDMARK = 100;
 export const MAX_CONTACTS = 6;
 export const MAX_MESSAGE = 180;
 export const DEFAULT_MESSAGE = 'I may need help. Please contact me as soon as possible.';
@@ -48,14 +50,39 @@ export function emergencyMessage(link?: string, custom = DEFAULT_MESSAGE): strin
   const text = validateMessage(custom) ? DEFAULT_MESSAGE : custom.trim();
   return text + '\n\n' + (link ? 'My location when I prepared this message: ' + link : 'My location is currently unavailable.');
 }
+// Only accept a recent cached fix if its timestamp and accuracy are trustworthy.
+export function usableSnapshot(snapshot: Snapshot | null, now: number, maxAge: number, maxAccuracy?: number): snapshot is Snapshot {
+  if (!snapshot || !validCoordinates(snapshot.latitude, snapshot.longitude)) return false;
+  if (!Number.isFinite(snapshot.timestamp) || snapshot.timestamp <= 0 || snapshot.timestamp > now + 5000 || now - snapshot.timestamp > maxAge) return false;
+  if (snapshot.accuracy !== null && (!Number.isFinite(snapshot.accuracy) || snapshot.accuracy < 0)) return false;
+  return maxAccuracy === undefined || (snapshot.accuracy !== null && snapshot.accuracy <= maxAccuracy);
+}
+export function composeAlert({ snapshot, source, custom, test, landmark }: {
+  snapshot: Snapshot | null; source: LocationSource; custom: string; test: boolean; landmark: string;
+}): string {
+  const text = test ? 'TEST ONLY — I am safe. This is a SafeNest test; no emergency assistance is needed.'
+    : validateMessage(custom) ? DEFAULT_MESSAGE : custom.trim();
+  const valid = source !== 'unavailable' && snapshot && usableSnapshot(snapshot, Date.now(), Infinity);
+  const location = valid
+    ? (source === 'recent' ? 'Last known location (may have changed): ' : 'Location snapshot (may have changed): ') +
+      mapsLink(snapshot.latitude, snapshot.longitude) + '\nCaptured: ' + new Date(snapshot.timestamp).toISOString() +
+      (snapshot.accuracy !== null ? '\nEstimated accuracy: ±' + Math.round(snapshot.accuracy) + ' m' : '\nAccuracy unavailable.')
+    : 'My location is unavailable.';
+  const note = landmark.trim().slice(0, MAX_LANDMARK);
+  return text + '\n\n' + location + (note ? '\nLandmark / room: ' + note : '');
+}
 export function whatsappLink(phone: string, message: string): string {
   const normalized = normalizePhone(phone);
   if (!normalized) throw new Error('Invalid phone number');
   return 'https://wa.me/' + normalized.slice(1) + '?text=' + encodeURIComponent(message);
 }
+export function restorePracticeMode(savedDemo:unknown,primaryId:string|null,browser:boolean):boolean {
+  // Live mode is remembered only after explicit opt-in, when a contact exists.
+  return browser || !primaryId || savedDemo !== false;
+}
 export function removeContact(state: Preferences, id: string): Preferences {
   const contacts = state.contacts.filter(contact => contact.id !== id);
-  return { ...state, contacts, primaryId: state.primaryId === id ? contacts[0]?.id ?? null : state.primaryId };
+  return { ...state, contacts, demo: contacts.length===0?true:state.demo, primaryId: state.primaryId === id ? contacts[0]?.id ?? null : state.primaryId };
 }
 export function recordActivity(state: Preferences, entry: Activity): Preferences {
   return { ...state, activity: [entry, ...state.activity].slice(0, 50) };

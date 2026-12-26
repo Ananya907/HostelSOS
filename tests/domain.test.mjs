@@ -76,3 +76,91 @@ test('secure contact records reject invalid or oversized data', () => {
   assert.throws(()=>decodeContacts(JSON.stringify({contacts:Array(MAX_CONTACTS+1).fill({id:'a',name:'X',phone:'+12025550101'})})));
   assert.deepEqual(decodeContacts(null),{contacts:[],primaryId:null});
 });
+
+import {restorePracticeMode} from '../src/domain.ts';
+test('live mode persists only when explicitly enabled and a contact remains',()=>{
+ assert.equal(restorePracticeMode(undefined,'a',false),true);
+ assert.equal(restorePracticeMode(true,'a',false),true);
+ assert.equal(restorePracticeMode(false,'a',false),false);
+ assert.equal(restorePracticeMode(false,null,false),true);
+ assert.equal(restorePracticeMode(false,'a',true),true);
+ assert.equal(removeContact({...defaults,demo:false,primaryId:'a',contacts:[{id:'a',name:'Test',phone:'+12025550101'}]},'a').demo,true);
+});
+
+import { usableSnapshot, composeAlert } from '../src/domain.ts';
+import { captureLocation } from '../src/location.ts';
+
+const fix = (overrides={}) => ({latitude:19.0123,longitude:72.1234,accuracy:35,timestamp:Date.now(),...overrides});
+const provider = (overrides={}) => ({requestPermission:async()=>true,servicesEnabled:async()=>true,current:async()=>fix(),recent:async()=>null,...overrides});
+
+test('fresh GPS snapshot includes coordinates, timestamp and accuracy in alert',()=>{
+  const snapshot=fix();
+  const message=composeAlert({snapshot,source:'fresh',custom:'Please contact me',test:false,landmark:'  Hostel B  '});
+  assert.match(message,/Please contact me/);
+  assert.match(message,/maps\/search/);
+  assert.match(message,/Captured:/);
+  assert.match(message,/35 m/);
+  assert.match(message,/Landmark \/ room: Hostel B/);
+});
+
+test('test alert is unmistakably a test and does not use emergency text',()=>{
+  const msg=composeAlert({snapshot:null,source:'unavailable',custom:'Emergency! Send help now!',test:true,landmark:''});
+  assert.match(msg,/^TEST ONLY/);
+  assert.match(msg,/no emergency assistance is needed/);
+  assert.doesNotMatch(msg,/Send help now|maps\/search/);
+});
+
+test('unavailable and malformed coordinates never generate a map link',()=>{
+  assert.doesNotMatch(composeAlert({snapshot:fix({latitude:100}),source:'fresh',custom:'Help',test:false,landmark:''}),/maps\/search/);
+  assert.doesNotMatch(composeAlert({snapshot:fix(),source:'unavailable',custom:'Help',test:false,landmark:''}),/maps\/search/);
+});
+
+test('cached location rejects old, inaccurate, future and malformed snapshots',()=>{
+  const now=Date.now();
+  assert.ok(usableSnapshot(fix(),now,120000,500));
+  for(const bad of [fix({timestamp:now-121000}),fix({accuracy:501}),fix({accuracy:null}),fix({timestamp:now+6000}),fix({accuracy:-1}),fix({longitude:181})]) {
+    assert.equal(usableSnapshot(bad,now,120000,500),false);
+  }
+});
+
+test('permission denied and location disabled never read device coordinates',async()=>{
+  const forbidden=async()=>{throw new Error('must not be called');};
+  const denied=await captureLocation(provider({requestPermission:async()=>false,current:forbidden,recent:forbidden}));
+  assert.match(denied.note,/permission denied/);
+  assert.equal(denied.location,null);
+  const off=await captureLocation(provider({servicesEnabled:async()=>false,current:forbidden,recent:forbidden}));
+  assert.match(off.note,/location is off/);
+  assert.equal(off.location,null);
+});
+
+test('fresh location takes priority over cached location',async()=>{
+  let fallbackCalls=0;
+  const result=await captureLocation(provider({recent:async()=>{fallbackCalls++;return fix();}}));
+  assert.equal(result.source,'fresh');
+  assert.equal(fallbackCalls,0);
+});
+
+test('failed fresh GPS uses recent acceptable fix and labels it as last-known',async()=>{
+  const result=await captureLocation(provider({current:async()=>{throw Error('no GPS');},recent:async()=>fix({timestamp:Date.now()-60000})}));
+  assert.equal(result.source,'recent');
+  assert.match(result.note,/last-known/);
+  assert.match(composeAlert({snapshot:result.location,source:result.source,custom:'Help',test:false,landmark:''}),/Last known location \(may have changed\)/);
+});
+
+test('stale fresh response and unusable fallback permit a message without GPS',async()=>{
+  const result=await captureLocation(provider({current:async()=>fix({timestamp:Date.now()-180000}),recent:async()=>fix({accuracy:1000})}));
+  assert.equal(result.source,'unavailable');
+  assert.equal(result.location,null);
+});
+
+test('cancellation after permission does not start a coordinate request',async()=>{
+  let calls=0;
+  const result=await captureLocation(provider({current:async()=>{calls++;return fix();}}),()=>true);
+  assert.equal(result.location,null);
+  assert.equal(calls,0);
+});
+
+test('landmark is optional and bounded',()=>{
+  const msg=composeAlert({snapshot:null,source:'unavailable',custom:'Help',test:false,landmark:'x'.repeat(140)});
+  assert.equal(msg.split('Landmark / room: ')[1].length,100);
+});
